@@ -95,7 +95,9 @@ def credit_summary(request):
         report_date
     )
 
-    partial_payments = get_partial_payments(cnic)
+    partial_payments = get_partial_payments(
+    cnic,
+    report_date)
 
     result = {
         "customer_summary": customer_summary,
@@ -111,6 +113,43 @@ def credit_summary(request):
             "success": True,
             "message": "credit report fetched successfully.",
             "data": result
+        },
+        status=status.HTTP_200_OK
+    )
+
+
+@api_view(['GET'])
+def credit_report_readonly(request):
+
+    cnic = request.query_params.get('cnic')
+    report_date = request.query_params.get('report_date')
+
+    if not cnic or not report_date:
+        return Response(
+            {"error": "cnic and report_date are required."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    if not cnic_pattern.fullmatch(cnic):
+        return Response(
+            {"error": "invalid cnic format."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    report_date = parse_date(report_date)
+
+    if report_date is None:
+        return Response(
+            {"error": "invalid report_date. expected YYYY-MM-DD."},
+            status=status.HTTP_400_BAD_REQUEST
+        )
+
+    data = get_credit_report(cnic, report_date)
+
+    return Response(
+        {
+            "success": True,
+            "data": data
         },
         status=status.HTTP_200_OK
     )

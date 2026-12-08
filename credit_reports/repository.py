@@ -67,7 +67,22 @@ def get_customer_loan_summary(cnic):
 def get_customer_facility(cnic, credit_report_date):
 
     query = """
-        with ranked_snapshots as (
+        with customer_loans as (
+            select
+                la.loan_id,
+                la.customer_id,
+                la.branch_id,
+                la.product_id,
+                la.sanctioned_limit,
+                la.status,
+                la.closed_date
+            from loan_accounts la
+            inner join customers c
+                on la.customer_id = c.customer_id
+            where c.cnic = %s
+        ),
+
+        ranked_snapshots as (
             select
                 mcr.loan_id,
                 mcr.report_id,
@@ -76,22 +91,27 @@ def get_customer_facility(cnic, credit_report_date):
 
                 row_number() over (
                     partition by mcr.loan_id
-                    order by mcr.reporting_date desc, mcr.report_id desc
+                    order by
+                        mcr.reporting_date desc,
+                        mcr.report_id desc
                 ) as rn
 
             from monthly_credit_reports mcr
+            inner join customer_loans cl
+                on mcr.loan_id = cl.loan_id
+
             where mcr.reporting_date < date_add(%s, interval 1 day)
         )
 
         select
-            la.loan_id,
+            cl.loan_id,
             c.customer_name,
             b.bank_name,
             bb.branch_name,
             lp.product_name,
-            la.sanctioned_limit,
-            la.status,
-            la.closed_date,
+            cl.sanctioned_limit,
+            cl.status,
+            cl.closed_date,
             rs.outstanding_balance,
             rs.reporting_date,
 
@@ -100,31 +120,30 @@ def get_customer_facility(cnic, credit_report_date):
                 else 'report available'
             end as report_status
 
-        from loan_accounts la
+        from customer_loans cl
 
         inner join customers c
-            on la.customer_id = c.customer_id
+            on cl.customer_id = c.customer_id
 
         inner join branches bb
-            on la.branch_id = bb.branch_id
+            on cl.branch_id = bb.branch_id
 
         inner join banks b
             on bb.bank_id = b.bank_id
 
         inner join loan_products lp
-            on la.product_id = lp.product_id
+            on cl.product_id = lp.product_id
 
         left join ranked_snapshots rs
-            on la.loan_id = rs.loan_id
+            on cl.loan_id = rs.loan_id
             and rs.rn = 1
 
-        where c.cnic = %s
-        order by la.loan_id
+        order by cl.loan_id
     """
 
     return execute_query(
         query,
-        [credit_report_date, cnic]
+        [cnic, credit_report_date]
     )
 
 
@@ -256,7 +275,7 @@ def get_customer_reports_summary(cnic, report_date):
     )
 
 
-def get_partial_payments(cnic):
+def get_partial_payments(cnic, report_date):
 
     query = """
         with installment_payments as (
@@ -265,12 +284,26 @@ def get_partial_payments(cnic):
                 li.loan_id,
                 li.due_date,
                 li.due_amount,
-                coalesce(sum(ra.allocated_amount), 0) as paid_amount
+                coalesce(
+                    sum(
+                        case
+                            when r.payment_id is not null
+                            then ra.allocated_amount
+                            else 0
+                        end
+                    ), 0
+                ) as paid_amount
 
             from loan_installments li
 
             left join repayment_allocations ra
                 on li.installment_id = ra.installment_id
+
+            left join repayments r
+                on ra.payment_id = r.payment_id
+                and r.payment_date < date_add(%s, interval 1 day)
+
+            where li.due_date <= %s
 
             group by
                 li.installment_id,
@@ -309,4 +342,7 @@ def get_partial_payments(cnic):
         order by la.loan_id, ip.installment_id
     """
 
-    return execute_query(query, [cnic])
+    return execute_query(
+        query,
+        [report_date, report_date, cnic]
+    )
